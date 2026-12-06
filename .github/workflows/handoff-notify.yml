@@ -1,0 +1,59 @@
+name: Handoff notify
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "Handoffs/**"
+
+permissions:
+  contents: read
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: List open handoffs in this push
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if git rev-parse --verify --quiet HEAD^ >/dev/null; then
+            changed=$(git diff --name-only HEAD^ HEAD -- Handoffs)
+          else
+            changed=$(git ls-tree -r --name-only HEAD -- Handoffs)
+          fi
+
+          summary=${GITHUB_STEP_SUMMARY:-/dev/stdout}
+          {
+            echo "# Open handoffs in this push"
+            echo
+          } >> "$summary"
+
+          found=0
+          while IFS= read -r file; do
+            [[ -z "$file" ]] && continue
+            [[ -f "$file" ]] || continue
+            [[ "$file" == *.md ]] || continue
+            if awk '
+              BEGIN { in_fm = 0; status = "" }
+              NR == 1 && /^---[[:space:]]*$/ { in_fm = 1; next }
+              in_fm && /^---[[:space:]]*$/ { exit }
+              in_fm && $1 == "status:" { status = $2 }
+              END { exit !(status == "open") }
+            ' "$file"; then
+              found=1
+              echo "- \`$file\`" >> "$summary"
+              echo "open: $file"
+            fi
+          done <<< "$changed"
+
+          if [[ "$found" -eq 0 ]]; then
+            echo "_No new or changed notes with status: open._" >> "$summary"
+            echo "No new or changed notes with status: open."
+          fi
