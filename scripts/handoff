@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  cat <<'USAGE'
+Usage: handoff [--dry-run] <target> "<title>" "<brief>"
+
+Create Handoffs/<target>/YYYY-MM-DD-<slug>.md from templates/handoff.md,
+then git add, commit, and push.
+
+  --dry-run   Print the path and file contents without writing or committing.
+
+Environment:
+  HANDOFF_FROM   Value for the 'from' frontmatter field (default: <your-agent-a>)
+USAGE
+  exit 2
+}
+
+dry_run=0
+if [[ "${1:-}" == "--dry-run" ]]; then
+  dry_run=1
+  shift
+elif [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  usage
+fi
+
+if [[ $# -ne 3 ]]; then
+  usage
+fi
+
+target=$1
+title=$2
+brief=$3
+
+if [[ ! "$target" =~ ^[A-Za-z0-9._-]+$ ]]; then
+  echo "handoff: target must be a single path segment of letters, digits, dot, underscore, or hyphen" >&2
+  exit 2
+fi
+
+if [[ -z "$title" || -z "$brief" ]]; then
+  echo "handoff: title and brief must be non-empty" >&2
+  exit 2
+fi
+
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+repo_root=$(cd "$script_dir/.." && pwd)
+template=$repo_root/templates/handoff.md
+
+if [[ ! -f "$template" ]]; then
+  echo "handoff: template not found: $template" >&2
+  exit 1
+fi
+
+from=${HANDOFF_FROM:-<your-agent-a>}
+created=$(date "+%Y-%m-%d %H:%M %Z")
+day=$(date "+%Y-%m-%d")
+
+slug=$(printf '%s' "$title" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')
+if [[ -z "$slug" ]]; then
+  echo "handoff: title produced an empty slug" >&2
+  exit 2
+fi
+slug=${slug:0:60}
+slug=${slug%-}
+
+rel_path="Handoffs/${target}/${day}-${slug}.md"
+out_path="$repo_root/$rel_path"
+
+render() {
+  local line
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    case "$line" in
+      "to: <your-agent-b>") line="to: $target" ;;
+      "from: <your-agent-a>") line="from: $from" ;;
+      "created: YYYY-MM-DD HH:MM TZ") line="created: $created" ;;
+      "# <Title>") line="# $title" ;;
+      "<What the target should do. Exact paths/links, no secrets.>") line="$brief" ;;
+    esac
+    printf '%s\n' "$line"
+  done < "$template"
+}
+
+if [[ "$dry_run" -eq 1 ]]; then
+  echo "would write: $rel_path"
+  echo
+  render
+  exit 0
+fi
+
+if [[ ! -d "$repo_root/.git" ]]; then
+  echo "handoff: $repo_root is not a git repository" >&2
+  exit 1
+fi
+
+if [[ -e "$out_path" ]]; then
+  echo "handoff: already exists: $rel_path" >&2
+  exit 1
+fi
+
+mkdir -p "$(dirname "$out_path")"
+render > "$out_path"
+
+git -C "$repo_root" add -- "$rel_path"
+git -C "$repo_root" commit -m "handoff: $title"
+sha=$(git -C "$repo_root" rev-parse HEAD)
+
+if ! git -C "$repo_root" push; then
+  echo "handoff: created $rel_path ($sha) but push failed" >&2
+  exit 1
+fi
+
+echo "$rel_path"
+echo "$sha"
